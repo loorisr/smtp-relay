@@ -1,0 +1,33 @@
+services:
+  smtp-relay:
+    build: .
+    image: smtp-relay
+    container_name: smtp-relay
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      # Uniquement en local. Pour ouvrir au réseau : "2500:2500".
+      - "127.0.0.1:2500:2500"
+    volumes:
+      - queue:/data
+    secrets:
+      - smtp_password
+    environment:
+      TZ: Europe/Paris
+      SMTP_HOST: smtp.example.com
+      SMTP_PORT: 587
+      SMTP_TLS: "on"
+      SMTP_AUTH: "on"
+      SMTP_USER: user@example.com
+      SMTP_PASSWORD_FILE: /run/secrets/smtp_password
+      SMTP_FROM: user@example.com
+      # BOUNCE_TO: admin@example.com
+
+volumes:
+  queue:
+
+secrets:
+  smtp_password:
+    file: ./smtp_password.txt

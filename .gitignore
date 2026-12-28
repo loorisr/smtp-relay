@@ -1,0 +1,5 @@
+/smtp-relay
+/dist/
+/data/
+.env
+/smtp_password.txt
