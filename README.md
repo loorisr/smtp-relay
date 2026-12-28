@@ -197,3 +197,7 @@ Build and test the image (requires Docker and Python 3):
 docker build -t smtp-relay:test .
 bash tests/smoke.sh smtp-relay:test
 ```
+
+## License
+
+AGPL-3.0: see [LICENSE](LICENSE).
