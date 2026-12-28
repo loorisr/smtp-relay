@@ -47,7 +47,7 @@ exit_code() { [ "$(docker inspect "$RELAY" --format '{{.State.ExitCode}}')" = "$
 start() {
   docker rm -f "$RELAY" >/dev/null 2>&1
   docker run -d --name "$RELAY" --network "$ID" -p 127.0.0.1::2500 "${HARDENED[@]}" -v "$ID:/data" \
-    --health-interval=1s -e SMTP_HOST=upstream -e SMTP_PORT=2500 "$IMAGE" >/dev/null
+    --health-interval=1s -e SMTP_HOST=upstream -e SMTP_PORT=2500 -e SMTP_TLS=off "$IMAGE" >/dev/null
   check "$1" wait_for healthy
   [ "$failures" -eq 0 ] || exit 1 # nothing else can work
 }
@@ -91,7 +91,7 @@ check "clean stop" exit_code 0
 echo "# invalid configuration is refused"
 check "missing SMTP_HOST" refused "SMTP_HOST is required" "$IMAGE"
 check "login without TLS" refused "requires SMTP_TLS=on" \
-  -e SMTP_HOST=x -e SMTP_AUTH=on -e SMTP_USER=u -e SMTP_PASSWORD=p "$IMAGE"
+  -e SMTP_HOST=x -e SMTP_TLS=off -e SMTP_AUTH=on -e SMTP_USER=u -e SMTP_PASSWORD=p "$IMAGE"
 
 echo
 if [ "$failures" -ne 0 ]; then

@@ -13,7 +13,7 @@ func TestDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.ListenPort != 2500 || c.Upstream() != "smtp.example.com:25" || c.TLS || !c.StartTLS || !c.CheckCert ||
+	if c.ListenPort != 2500 || c.Upstream() != "smtp.example.com:587" || !c.TLS || !c.StartTLS || !c.CheckCert ||
 		c.Auth != "off" || c.MaxMessageSize != 25<<20 || c.Database() != "/data/queue.db" ||
 		c.Notify() != nil || c.Return() != "" || len(c.Warnings) != 0 {
 		t.Errorf("unexpected defaults: %+v", c)
@@ -30,10 +30,10 @@ func TestDefaults(t *testing.T) {
 
 func TestPort(t *testing.T) {
 	for _, tc := range []struct{ tls, starttls, port, want string }{
-		{"on", "on", "", "h:25"},
+		{"on", "on", "", "h:587"},
 		{"on", "off", "", "h:465"},
-		{"off", "off", "", "h:25"},
-		{"on", "on", "587", "h:587"},
+		{"off", "off", "", "h:587"},
+		{"off", "on", "25", "h:25"},
 	} {
 		vars := map[string]string{"SMTP_HOST": "h", "SMTP_TLS": tc.tls, "SMTP_STARTTLS": tc.starttls}
 		if tc.port != "" {
@@ -76,7 +76,7 @@ func TestEmptyVariableIsUnset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Port != 25 || c.TLS {
+	if c.Port != 587 || !c.TLS {
 		t.Errorf("port = %d, tls = %v", c.Port, c.TLS)
 	}
 }
@@ -84,8 +84,8 @@ func TestEmptyVariableIsUnset(t *testing.T) {
 func TestInvalid(t *testing.T) {
 	for want, vars := range map[string]map[string]string{
 		"SMTP_HOST is required":        {"SMTP_HOST": ""},
-		"requires SMTP_TLS=on":         {"SMTP_AUTH": "on", "SMTP_USER": "u", "SMTP_PASSWORD": "p"},
-		"requires SMTP_USER":           {"SMTP_AUTH": "on", "SMTP_TLS": "on"},
+		"requires SMTP_TLS=on":         {"SMTP_TLS": "off", "SMTP_AUTH": "on", "SMTP_USER": "u", "SMTP_PASSWORD": "p"},
+		"requires SMTP_USER":           {"SMTP_AUTH": "on"},
 		"SMTP_AUTH=cram-md5 is not":    {"SMTP_AUTH": "cram-md5"},
 		"SMTP_FROM=%U@%H: msmtp":       {"SMTP_FROM": "%U@%H"},
 		"BOUNCE_TO=Bob <b@x.fr>":       {"BOUNCE_TO": "Bob <b@x.fr>"},

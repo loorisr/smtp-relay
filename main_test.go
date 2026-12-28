@@ -103,7 +103,7 @@ func (p *program) eventually(what string, ok func() bool) {
 func TestCrashRecovery(t *testing.T) {
 	t.Parallel()
 	upstreamPort := freePort(t)
-	p := newProgram(t, "SMTP_HOST=127.0.0.1", fmt.Sprintf("SMTP_PORT=%d", upstreamPort))
+	p := newProgram(t, "SMTP_HOST=127.0.0.1", fmt.Sprintf("SMTP_PORT=%d", upstreamPort), "SMTP_TLS=off")
 	cmd := p.start()
 
 	// The upstream server is down.
@@ -145,7 +145,7 @@ func TestTLSWithSecretFile(t *testing.T) {
 	os.WriteFile(password, []byte("secret\n"), 0o600)
 	os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: up.Cert.Raw}), 0o600)
 
-	p := newProgram(t, "SMTP_HOST=127.0.0.1", fmt.Sprintf("SMTP_PORT=%d", up.Port), "SMTP_TLS=on", "SMTP_AUTH=on",
+	p := newProgram(t, "SMTP_HOST=127.0.0.1", fmt.Sprintf("SMTP_PORT=%d", up.Port), "SMTP_AUTH=on",
 		"SMTP_USER=user", "SMTP_PASSWORD_FILE="+password, "SSL_CERT_FILE="+ca)
 	p.start()
 	p.send("a@y.fr")

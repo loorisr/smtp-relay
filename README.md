@@ -4,7 +4,7 @@ Relay SMTP léger en Go. Il reçoit les mails de tes applications, les enregistr
 
 - Un seul binaire statique dans une image `scratch`, sans root, pour amd64 et arm64.
 - File d'attente persistante : aucun mail accepté n'est perdu en cas de panne ou de crash.
-- Mêmes variables d'environnement que [`crazymax/msmtpd`](https://github.com/crazy-max/docker-msmtpd).
+- Mêmes port et variables principales que [msmtpd-docker](https://github.com/loorisr/msmtpd-docker) et [OpenSMTPD-docker](https://github.com/loorisr/OpenSMTPD-docker).
 
 ## Démarrage
 
@@ -18,7 +18,7 @@ Tant que le paquet GitHub est privé, connecte d'abord Docker avec un jeton qui 
 
 Tes applications envoient ensuite leurs mails sur le port 2500, sans TLS ni authentification.
 
-`smtp_password.txt` doit être lisible par l'utilisateur 1500 du conteneur, par exemple avec `chown 1500 smtp_password.txt && chmod 400 smtp_password.txt`.
+`smtp_password.txt` doit être lisible par l'utilisateur 1000 du conteneur, par exemple avec `chown 1000 smtp_password.txt && chmod 400 smtp_password.txt`.
 
 ## Différence avec msmtpd
 
@@ -33,8 +33,8 @@ Une variable vide compte comme absente. Les réglages `on`/`off` acceptent aussi
 | Variable | Défaut | Description |
 |---|---|---|
 | `SMTP_HOST` | **obligatoire** | Serveur auquel transmettre les mails |
-| `SMTP_PORT` | `25`, ou `465` en TLS direct | Port du serveur |
-| `SMTP_TLS` | `off` | Chiffre la connexion |
+| `SMTP_PORT` | `587`, ou `465` en TLS direct | Port du serveur |
+| `SMTP_TLS` | `on` | Chiffre la connexion |
 | `SMTP_STARTTLS` | `on` | `on` : STARTTLS (port 587 en général), `off` : TLS direct (port 465). Sans effet si `SMTP_TLS=off` |
 | `SMTP_TLS_CHECKCERT` | `on` | Vérifie le certificat du serveur |
 | `SMTP_AUTH` | `off` | `on` (choix automatique), `plain`, `login` ou `off` |
@@ -78,9 +78,12 @@ Si le serveur n'accepte que ta propre adresse, utilise `SMTP_FROM=toi@example.co
 
 **Attention :** n'expose pas ce port sur Internet. Selon la configuration réseau de Docker, les connexions extérieures peuvent arriver avec l'adresse de la passerelle Docker, qui est privée : `ALLOWED_NETWORKS` ne les bloque alors pas.
 
-### Différences avec `crazymax/msmtpd`
+### Venir de msmtpd-docker ou d'OpenSMTPD-docker
 
-- `PUID` et `PGID` sont remplacés par l'option `user:` de Docker (1500:1500 par défaut).
+- `SMTP_TLS` vaut `on` par défaut, comme dans OpenSMTPD-docker. Il vaut `off` dans msmtpd-docker : ajoute `SMTP_TLS=off` si ton serveur n'a pas de TLS.
+- Les variantes `_FILE` n'existent que pour `SMTP_USER` et `SMTP_PASSWORD`.
+- `SMTP_FROM` ne remplace l'expéditeur de l'application que s'il est vide. Pour toujours le remplacer, comme dans OpenSMTPD-docker, ajoute `SMTP_ALLOW_FROM_OVERRIDE=off`.
+- L'utilisateur du conteneur est 1000:1000. Change-le avec l'option `user:` de Docker : `PUID` et `PGID` sont ignorés.
 - Pas d'authentification CRAM-MD5 ni SCRAM.
 - Pas de motifs de substitution (`%U`, `%H`…) dans `SMTP_FROM`.
 
@@ -102,7 +105,7 @@ docker exec smtp-relay /smtp-relay queue delete ID
 
 - Si le relay est tué juste après un envoi, avant d'avoir noté le résultat, le mail peut partir en double.
 - La file est dans `/data/queue.db`. Le fichier ne rétrécit pas, mais l'espace libéré est réutilisé.
-- Avec un dossier de l'hôte à la place d'un volume, donne-le à l'utilisateur du conteneur : `chown 1500:1500 dossier`.
+- Avec un dossier de l'hôte à la place d'un volume, donne-le à l'utilisateur du conteneur : `chown 1000:1000 dossier`.
 
 ## Images
 
@@ -118,7 +121,7 @@ docker exec smtp-relay /smtp-relay queue delete ID
 
 ```bash
 go test -race ./...
-SMTP_HOST=localhost SMTP_PORT=1025 DATA_DIR=. go run .
+SMTP_HOST=localhost SMTP_PORT=1025 SMTP_TLS=off DATA_DIR=. go run .
 ```
 
 Pour tester l'image :

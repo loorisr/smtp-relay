@@ -1,5 +1,6 @@
 // Package config loads the relay configuration from environment variables. The
-// names and defaults follow the crazymax/msmtpd image wherever they exist there.
+// names and defaults follow the loorisr/msmtpd-docker and loorisr/OpenSMTPD-docker
+// images. TLS, which they disagree on, is on by default.
 package config
 
 import (
@@ -41,7 +42,7 @@ type Config struct {
 	// Upstream server.
 	Host         string `env:"SMTP_HOST"`
 	Port         uint16 `env:"SMTP_PORT"`
-	TLS          Switch `env:"SMTP_TLS" envDefault:"off"`
+	TLS          Switch `env:"SMTP_TLS" envDefault:"on"`
 	StartTLS     Switch `env:"SMTP_STARTTLS" envDefault:"on"`
 	CheckCert    Switch `env:"SMTP_TLS_CHECKCERT" envDefault:"on"`
 	Auth         string `env:"SMTP_AUTH" envDefault:"off"`
@@ -131,7 +132,7 @@ func (c *Config) finish() error {
 		fail("LISTEN_PORT must not be 0")
 	}
 	if c.Port == 0 {
-		c.Port = 25
+		c.Port = 587
 		if c.TLS && !c.StartTLS {
 			c.Port = 465
 		}
