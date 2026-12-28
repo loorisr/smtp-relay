@@ -1,7 +1,6 @@
 services:
   smtp-relay:
-    build: .
-    image: smtp-relay
+    image: ghcr.io/loorisr/smtp-relay:latest
     container_name: smtp-relay
     restart: unless-stopped
     read_only: true

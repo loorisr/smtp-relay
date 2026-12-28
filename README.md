@@ -14,6 +14,8 @@ Adapte [`compose.yaml`](compose.yaml), mets le mot de passe dans `smtp_password.
 docker compose up -d
 ```
 
+Tant que le paquet GitHub est privé, connecte d'abord Docker avec un jeton qui a le droit `read:packages` : `docker login ghcr.io`.
+
 Tes applications envoient ensuite leurs mails sur le port 2500, sans TLS ni authentification.
 
 `smtp_password.txt` doit être lisible par l'utilisateur 1500 du conteneur, par exemple avec `chown 1500 smtp_password.txt && chmod 400 smtp_password.txt`.
@@ -102,6 +104,16 @@ docker exec smtp-relay /smtp-relay queue delete ID
 - La file est dans `/data/queue.db`. Le fichier ne rétrécit pas, mais l'espace libéré est réutilisé.
 - Avec un dossier de l'hôte à la place d'un volume, donne-le à l'utilisateur du conteneur : `chown 1500:1500 dossier`.
 
+## Images
+
+`ghcr.io/loorisr/smtp-relay` est reconstruite à chaque push sur `main` et chaque semaine. Elle n'est publiée que si les tests passent et si [Trivy](https://trivy.dev/) ne trouve aucune faille élevée ou critique déjà corrigée en amont.
+
+| Tag | Contenu |
+|---|---|
+| `latest`, `main` | Dernière version de `main` |
+| `X.Y.Z`, `X.Y` | Version publiée avec un tag git `vX.Y.Z` |
+| `<commit>` | Version de ce commit |
+
 ## Développement
 
 ```bash
@@ -109,4 +121,9 @@ go test -race ./...
 SMTP_HOST=localhost SMTP_PORT=1025 DATA_DIR=. go run .
 ```
 
-Image pour plusieurs architectures : `docker buildx build --platform linux/amd64,linux/arm64 .`
+Pour tester l'image :
+
+```bash
+docker build -t smtp-relay:test .
+bash tests/smoke.sh smtp-relay:test
+```
