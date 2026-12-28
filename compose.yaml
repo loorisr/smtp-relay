@@ -7,7 +7,7 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     ports:
-      # Uniquement en local. Pour ouvrir au réseau : "2500:2500".
+      # Only for this machine. To open it to the local network: "2500:2500".
       - "127.0.0.1:2500:2500"
     volumes:
       - queue:/data

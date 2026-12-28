@@ -1,132 +1,199 @@
 # smtp-relay
 
-Relay SMTP léger en Go. Il reçoit les mails de tes applications, les enregistre dans une file d'attente sur disque, puis les transmet à un serveur SMTP (Gmail, OVH, Mailjet…) avec des réessais.
+Lightweight SMTP relay **with a queue**, written in Go. It accepts mail from your applications on port 2500, stores it on disk, and forwards it to an upstream SMTP server (Gmail, OVH, Mailjet...). If that server is unavailable, mail waits in the queue and is retried automatically.
 
-- Un seul binaire statique dans une image `scratch`, sans root, pour amd64 et arm64.
-- File d'attente persistante : aucun mail accepté n'est perdu en cas de panne ou de crash.
-- Mêmes port et variables principales que [msmtpd-docker](https://github.com/loorisr/msmtpd-docker) et [OpenSMTPD-docker](https://github.com/loorisr/OpenSMTPD-docker).
+- **Small:** a single static binary in a `scratch` image, about 4 MB to download and 13 MB on disk, for `linux/amd64` and `linux/arm64`.
+- **Safe:** mail is on disk before the application gets its `250` reply, so a crash does not lose it.
+- **Locked down:** runs as non-root, read-only and without any capability.
 
-## Démarrage
+It uses the same port and main variables as [msmtpd-docker](https://github.com/loorisr/msmtpd-docker) and [OpenSMTPD-docker](https://github.com/loorisr/OpenSMTPD-docker): see [Coming from another image](#coming-from-another-image).
 
-Adapte [`compose.yaml`](compose.yaml), mets le mot de passe dans `smtp_password.txt`, puis :
+> [!WARNING]
+> The relay accepts mail without authentication. Never publish port 2500 on the Internet, and see [Security](#security) for the limits of `ALLOWED_NETWORKS`.
 
-```bash
+## Quick start
+
+Store the password in a file readable by UID 1000, the user the image runs as:
+
+```sh
+printf '%s' 'your-password' > smtp_password.txt
+chmod 400 smtp_password.txt
+sudo chown 1000:1000 smtp_password.txt
+```
+
+```yaml
+# compose.yaml
+services:
+  smtp-relay:
+    image: ghcr.io/loorisr/smtp-relay:latest
+    container_name: smtp-relay
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      # Only for this machine. To open it to the local network: "2500:2500".
+      - "127.0.0.1:2500:2500"
+    volumes:
+      - queue:/data
+    secrets:
+      - smtp_password
+    environment:
+      TZ: Europe/Paris
+      SMTP_HOST: smtp.example.com
+      SMTP_PORT: 587
+      SMTP_TLS: "on"
+      SMTP_AUTH: "on"
+      SMTP_USER: user@example.com
+      SMTP_PASSWORD_FILE: /run/secrets/smtp_password
+      SMTP_FROM: user@example.com
+      # BOUNCE_TO: admin@example.com
+
+volumes:
+  queue:
+
+secrets:
+  smtp_password:
+    file: ./smtp_password.txt
+```
+
+```sh
 docker compose up -d
 ```
 
-Tant que le paquet GitHub est privé, connecte d'abord Docker avec un jeton qui a le droit `read:packages` : `docker login ghcr.io`.
+Applications can then send mail without TLS or credentials, via `smtp-relay:2500` on the same Docker network or `localhost:2500` on the host.
 
-Tes applications envoient ensuite leurs mails sur le port 2500, sans TLS ni authentification.
+## Environment variables
 
-`smtp_password.txt` doit être lisible par l'utilisateur 1000 du conteneur, par exemple avec `chown 1000 smtp_password.txt && chmod 400 smtp_password.txt`.
+An empty variable counts as not set. `on` / `off` settings also accept `true` / `false`. The container refuses to start if a value is invalid.
 
-## Différence avec msmtpd
+### Upstream server
 
-msmtpd transmet le mail pendant que l'application attend : un refus lui est renvoyé tout de suite. Ici, l'application reçoit `250 OK` dès que le mail est sur disque. Un refus du serveur distant apparaît donc plus tard, dans les logs, dans `queue list` et, si `BOUNCE_TO` est défini, par mail.
+| Variable | Default | Description |
+| --- | --- | --- |
+| `SMTP_HOST` | (required) | Upstream SMTP server |
+| `SMTP_PORT` | `587`, or `465` with direct TLS | Upstream SMTP server port |
+| `SMTP_TLS` | `on` | `on` / `off`. Use TLS; delivery is postponed rather than falling back to plain text |
+| `SMTP_STARTTLS` | `on` | `on` / `off`. With TLS, use STARTTLS (`on`) or connect directly in TLS (`off`, usually port 465) |
+| `SMTP_TLS_CHECKCERT` | `on` | `on` / `off`. Verify the TLS certificate |
+| `SMTP_AUTH` | `off` | `on` / `off` / `plain` / `login`. Log in to the upstream server; `on` picks the method. Requires `SMTP_TLS=on` |
+| `SMTP_USER` | | Username |
+| `SMTP_PASSWORD` | | Password |
+| `SMTP_DOMAIN` | `localhost` | Name announced to clients and to the upstream server |
 
-## Configuration
+`SMTP_USER_FILE` and `SMTP_PASSWORD_FILE` read the value from a file, such as a Docker secret. A variable and its `_FILE` counterpart cannot both be set.
 
-Une variable vide compte comme absente. Les réglages `on`/`off` acceptent aussi `true`/`false`.
+If the upstream certificate comes from a private authority, mount the certificate of that authority and set `SSL_CERT_FILE` to its path.
 
-### Serveur distant
+### Sender and headers
 
-| Variable | Défaut | Description |
-|---|---|---|
-| `SMTP_HOST` | **obligatoire** | Serveur auquel transmettre les mails |
-| `SMTP_PORT` | `587`, ou `465` en TLS direct | Port du serveur |
-| `SMTP_TLS` | `on` | Chiffre la connexion |
-| `SMTP_STARTTLS` | `on` | `on` : STARTTLS (port 587 en général), `off` : TLS direct (port 465). Sans effet si `SMTP_TLS=off` |
-| `SMTP_TLS_CHECKCERT` | `on` | Vérifie le certificat du serveur |
-| `SMTP_AUTH` | `off` | `on` (choix automatique), `plain`, `login` ou `off` |
-| `SMTP_USER`, `SMTP_USER_FILE` | | Identifiant, ou fichier qui le contient |
-| `SMTP_PASSWORD`, `SMTP_PASSWORD_FILE` | | Mot de passe, ou fichier qui le contient |
-| `SMTP_DOMAIN` | `localhost` | Nom annoncé par le relay |
+| Variable | Default | Description |
+| --- | --- | --- |
+| `SMTP_FROM` | | Envelope sender, used when the application does not give one |
+| `SMTP_ALLOW_FROM_OVERRIDE` | `on` | `off`: `SMTP_FROM` always replaces the envelope sender of the application |
+| `SMTP_FROM_FULL_NAME` | | Name to show when the relay sets the `From` header |
+| `SMTP_SET_FROM_HEADER` | `auto` | `auto`: add a missing `From` header, `on`: always replace it, `off`: never change it |
+| `SMTP_SET_DATE_HEADER` | `auto` | `auto`: add a missing `Date` header, `off`: never change it |
+| `SMTP_REMOVE_BCC_HEADERS` | `on` | `on` / `off`. Remove the `Bcc` header |
+| `SMTP_UNDISCLOSED_RECIPIENTS` | `off` | `on` / `off`. Replace `To`, `Cc` and `Bcc` with `To: undisclosed-recipients:;` |
+| `SMTP_DSN_NOTIFY` | `off` | `off`, `never`, or a list of `failure`, `delay`, `success`. Delivery notifications to request; ignored if the upstream server does not support them |
+| `SMTP_DSN_RETURN` | `off` | `off` / `headers` / `full`. Part of the mail to return in these notifications |
 
-Si STARTTLS est demandé mais que le serveur ne le propose pas, rien n'est envoyé. `SMTP_AUTH` exige `SMTP_TLS=on` : le mot de passe ne part jamais en clair.
+By default, applications choose their sender freely. To force it, for example because the upstream server only accepts your own address:
 
-Pour une autorité de certification privée, monte son certificat et indique son chemin dans `SSL_CERT_FILE`.
+```yaml
+SMTP_FROM: your-email@example.com
+SMTP_ALLOW_FROM_OVERRIDE: "off" # forces the envelope sender
+SMTP_SET_FROM_HEADER: "on"      # forces the From header
+```
 
-### Expéditeur et en-têtes
-
-| Variable | Défaut | Description |
-|---|---|---|
-| `SMTP_FROM` | | Expéditeur utilisé si l'application n'en donne pas |
-| `SMTP_ALLOW_FROM_OVERRIDE` | `on` | `off` : `SMTP_FROM` remplace toujours l'expéditeur de l'application |
-| `SMTP_FROM_FULL_NAME` | | Nom affiché quand le relay ajoute un `From` |
-| `SMTP_SET_FROM_HEADER` | `auto` | `auto` : ajoute `From` s'il manque, `on` : le remplace toujours, `off` : n'y touche pas |
-| `SMTP_SET_DATE_HEADER` | `auto` | `auto` : ajoute `Date` s'il manque, `off` : n'y touche pas |
-| `SMTP_REMOVE_BCC_HEADERS` | `on` | Retire l'en-tête `Bcc` |
-| `SMTP_UNDISCLOSED_RECIPIENTS` | `off` | Remplace `To`, `Cc` et `Bcc` par `undisclosed-recipients:;` |
-| `SMTP_DSN_NOTIFY` | `off` | Accusés demandés au serveur : `off`, `never`, ou une liste de `failure`, `delay`, `success` |
-| `SMTP_DSN_RETURN` | `off` | Contenu renvoyé dans ces accusés : `off`, `headers` ou `full` |
-
-Si le serveur n'accepte que ta propre adresse, utilise `SMTP_FROM=toi@example.com`, `SMTP_ALLOW_FROM_OVERRIDE=off` et `SMTP_SET_FROM_HEADER=on`.
+The relay also adds a `Received` header, which is used to detect mail loops. It does not contain the address of the application.
 
 ### Relay
 
-| Variable | Défaut | Description |
-|---|---|---|
-| `LISTEN_PORT` | `2500` | Port d'écoute |
-| `ALLOWED_NETWORKS` | réseaux privés et locaux | Adresses ou réseaux CIDR autorisés, séparés par des virgules |
-| `MAX_MESSAGE_SIZE` | `25M` | Taille maximale d'un mail |
-| `QUEUE_MAX_AGE` | `72h` | Durée des réessais avant abandon |
-| `QUEUE_WORKERS` | `2` | Nombre d'envois simultanés |
-| `BOUNCE_TO` | | Adresse prévenue quand un mail est définitivement refusé |
-| `DATA_DIR` | `/data` | Dossier de la file d'attente |
-| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` ou `error` |
-| `TZ` | `UTC` | Fuseau horaire |
+| Variable | Default | Description |
+| --- | --- | --- |
+| `LISTEN_PORT` | `2500` | Port to listen on |
+| `ALLOWED_NETWORKS` | private and local networks | Addresses or CIDR blocks allowed to use the relay, separated by commas |
+| `MAX_MESSAGE_SIZE` | `25M` | Maximum size of a mail |
+| `QUEUE_MAX_AGE` | `72h` | How long to retry before giving up |
+| `QUEUE_WORKERS` | `2` | Number of simultaneous deliveries |
+| `BOUNCE_TO` | | Address to notify when a mail cannot be delivered |
+| `DATA_DIR` | `/data` | Directory of the queue |
+| `LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
+| `TZ` | `UTC` | Time zone (e.g. `Europe/Paris`) |
 
-**Attention :** n'expose pas ce port sur Internet. Selon la configuration réseau de Docker, les connexions extérieures peuvent arriver avec l'adresse de la passerelle Docker, qui est privée : `ALLOWED_NETWORKS` ne les bloque alors pas.
+## Queue
 
-### Venir de msmtpd-docker ou d'OpenSMTPD-docker
+A `250` reply means that the mail is in the queue, not that it has been delivered. Delivery errors do not reach the application: they appear in the container logs, in `queue list` and, if `BOUNCE_TO` is set, in a mail to that address.
 
-- `SMTP_TLS` vaut `on` par défaut, comme dans OpenSMTPD-docker. Il vaut `off` dans msmtpd-docker : ajoute `SMTP_TLS=off` si ton serveur n'a pas de TLS.
-- Les variantes `_FILE` n'existent que pour `SMTP_USER` et `SMTP_PASSWORD`.
-- `SMTP_FROM` ne remplace l'expéditeur de l'application que s'il est vide. Pour toujours le remplacer, comme dans OpenSMTPD-docker, ajoute `SMTP_ALLOW_FROM_OVERRIDE=off`.
-- L'utilisateur du conteneur est 1000:1000. Change-le avec l'option `user:` de Docker : `PUID` et `PGID` sont ignorés.
-- Pas d'authentification CRAM-MD5 ni SCRAM.
-- Pas de motifs de substitution (`%U`, `%H`…) dans `SMTP_FROM`.
+| Situation | Result |
+| --- | --- |
+| Upstream server unreachable, `4xx` error, login refused | Retried after 1 minute, then 2, 4... up to every hour |
+| `5xx` error | Failed, only for the recipients concerned |
+| Still not delivered after `QUEUE_MAX_AGE` | Failed |
 
-## File d'attente
+Failed mail is kept for 7 days. To inspect the queue, retry or delete mail:
 
-| Situation | Effet |
-|---|---|
-| Serveur injoignable, erreur 4xx, mot de passe refusé | Réessai après 1 min, puis 2, 4… jusqu'à 1 h d'intervalle |
-| Erreur 5xx | Échec définitif pour les destinataires concernés |
-| Toujours en échec après `QUEUE_MAX_AGE` | Échec définitif |
-
-Un mail en échec définitif est conservé 7 jours. Pendant ce temps, tu peux le renvoyer :
-
-```bash
+```sh
 docker exec smtp-relay /smtp-relay queue list
-docker exec smtp-relay /smtp-relay queue retry ID    # ou "all" pour tout renvoyer
+docker exec smtp-relay /smtp-relay queue retry ID    # or "all" for the whole queue
 docker exec smtp-relay /smtp-relay queue delete ID
 ```
 
-- Si le relay est tué juste après un envoi, avant d'avoir noté le résultat, le mail peut partir en double.
-- La file est dans `/data/queue.db`. Le fichier ne rétrécit pas, mais l'espace libéré est réutilisé.
-- Avec un dossier de l'hôte à la place d'un volume, donne-le à l'utilisateur du conteneur : `chown 1000:1000 dossier`.
+- Keep `/data` on a volume, otherwise queued mail is lost when the container is recreated. With a host directory, first run `chown 1000:1000` on it.
+- If the relay is killed right after a delivery, before it could record the result, that mail is sent twice.
+- The queue is a single file, `/data/queue.db`. It does not shrink, but free space in it is reused.
+- The healthcheck only verifies that the relay runs: the container stays `healthy` while the upstream server is down.
 
-## Images
+## Security
 
-`ghcr.io/loorisr/smtp-relay` est reconstruite à chaque push sur `main` et chaque semaine. Elle n'est publiée que si les tests passent et si [Trivy](https://trivy.dev/) ne trouve aucune faille élevée ou critique déjà corrigée en amont.
+- Runs as UID 1000 by default; use `user:` in compose to choose another one. `/data` must be writable by that user.
+- Runs read-only and needs no capability. The image contains no shell, only the program and the CA certificates.
+- Clients outside `ALLOWED_NETWORKS` are refused. **This is not enough to expose the port on the Internet:** depending on the network setup, Docker can show outside connections with the private address of its gateway.
+- The connection from applications to the relay is not encrypted: keep it on the same machine or on a trusted network.
+- A secret passed directly as a variable is readable with `docker inspect`; use the `_FILE` variants to avoid this.
+- Queued mail is stored unencrypted in `/data`.
 
-| Tag | Contenu |
-|---|---|
-| `latest`, `main` | Dernière version de `main` |
-| `X.Y.Z`, `X.Y` | Version publiée avec un tag git `vX.Y.Z` |
-| `<commit>` | Version de ce commit |
+## Coming from another image
 
-## Développement
+| | msmtpd-docker | OpenSMTPD-docker | smtp-relay |
+| --- | --- | --- | --- |
+| Queue | no | yes | yes |
+| Upstream server down | error, the application must retry | queued, first retry after about 7 minutes | queued, first retry after 1 minute |
+| Runs without root | yes | no | yes |
+| Adds a missing `From` header | yes | no | yes |
+| Maturity | based on msmtp | based on OpenSMTPD | new program |
 
-```bash
+What to check in your configuration:
+
+- **msmtpd-docker:** `SMTP_TLS` is `off` by default there and `on` here. Add `SMTP_TLS=off` if your upstream server has no TLS.
+- **OpenSMTPD-docker:** `SMTP_FROM` always replaces the envelope sender there. Add `SMTP_ALLOW_FROM_OVERRIDE=off` to keep that behavior. Its queue cannot be imported: let it empty before switching.
+- **Both:** add a volume on `/data`. Only `SMTP_USER` and `SMTP_PASSWORD` have a `_FILE` variant. CRAM-MD5 and SCRAM authentication are not supported.
+- **crazymax/msmtpd:** `PUID` and `PGID` are ignored, use `user:` instead. Substitution patterns such as `%U` are not supported in `SMTP_FROM`. TLS is on by default, and the default port is 587 instead of 25.
+
+## Image tags
+
+| Tag | Content |
+| --- | --- |
+| `latest`, `main` | Latest build of the `main` branch, rebuilt weekly with the latest Go fixes |
+| `X.Y.Z`, `X.Y` | Build of the git tag `vX.Y.Z` |
+| `<commit sha>` | Latest build of that commit |
+
+An image is only published if the tests pass on both platforms and [Trivy](https://trivy.dev/) finds no fixable high or critical vulnerability.
+
+## Development
+
+Run the tests, then the relay on your machine:
+
+```sh
 go test -race ./...
 SMTP_HOST=localhost SMTP_PORT=1025 SMTP_TLS=off DATA_DIR=. go run .
 ```
 
-Pour tester l'image :
+Build and test the image (requires Docker and Python 3):
 
-```bash
+```sh
 docker build -t smtp-relay:test .
 bash tests/smoke.sh smtp-relay:test
 ```
