@@ -1,5 +1,5 @@
 // Command smtp-relay accepts mail from local applications, stores it in a
-// persistent queue and relays it to a single upstream SMTP server.
+// persistent queue and relays it to an upstream SMTP server, or to a backup one.
 package main
 
 import (
@@ -139,7 +139,9 @@ func serve() error {
 		return adminServer.Close()
 	})
 
-	log.Info("relay started", "version", version, "listen", listener.Addr().String(),
-		"upstream", cfg.Upstream(), "tls", bool(cfg.TLS), "auth", cfg.Auth)
+	for _, s := range cfg.Servers {
+		log.Info("upstream server", "address", s.Address(), "tls", bool(s.TLS), "auth", s.Auth)
+	}
+	log.Info("relay started", "version", version, "listen", listener.Addr().String())
 	return g.Wait()
 }

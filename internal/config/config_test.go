@@ -13,8 +13,8 @@ func TestDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.ListenPort != 2500 || c.Upstream() != "smtp.example.com:587" || !c.TLS || !c.StartTLS || !c.CheckCert ||
-		c.Auth != "off" || c.MaxMessageSize != 25<<20 || c.Database() != "/data/queue.db" ||
+	if c.ListenPort != 2500 || c.Servers[0].Address() != "smtp.example.com:587" || !c.Servers[0].TLS || !c.Servers[0].StartTLS || !c.Servers[0].CheckCert ||
+		c.Servers[0].Auth != "off" || c.MaxMessageSize != 25<<20 || c.Database() != "/data/queue.db" ||
 		c.Notify() != nil || c.Return() != "" || len(c.Warnings) != 0 {
 		t.Errorf("unexpected defaults: %+v", c)
 	}
@@ -43,8 +43,8 @@ func TestPort(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c.Upstream() != tc.want {
-			t.Errorf("%+v: got %s", tc, c.Upstream())
+		if c.Servers[0].Address() != tc.want {
+			t.Errorf("%+v: got %s", tc, c.Servers[0].Address())
 		}
 	}
 }
@@ -59,8 +59,8 @@ func TestSecretFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Password != "p@ss word" {
-		t.Errorf("password = %q", c.Password)
+	if c.Servers[0].Password != "p@ss word" {
+		t.Errorf("password = %q", c.Servers[0].Password)
 	}
 	vars["SMTP_PASSWORD"] = "other"
 	if _, err := parse(vars); err == nil || !strings.Contains(err.Error(), "both set") {
@@ -76,8 +76,8 @@ func TestEmptyVariableIsUnset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Port != 587 || !c.TLS {
-		t.Errorf("port = %d, tls = %v", c.Port, c.TLS)
+	if c.Servers[0].Port != 587 || !c.Servers[0].TLS {
+		t.Errorf("port = %d, tls = %v", c.Servers[0].Port, c.Servers[0].TLS)
 	}
 }
 
@@ -99,6 +99,12 @@ func TestInvalid(t *testing.T) {
 		"QUEUE_MAX_AGE must be":        {"QUEUE_MAX_AGE": "-1h"},
 		"SMTP_DSN_RETURN=all is not":   {"SMTP_DSN_RETURN": "all"},
 		"SMTP_DOMAIN must not contain": {"SMTP_DOMAIN": "a b"},
+		"SMTP_2_HOST is required":      {"SMTP_2_PORT": "25"},
+		"requires SMTP_3_TLS=on":       {"SMTP_3_HOST": "h3", "SMTP_3_TLS": "off", "SMTP_3_AUTH": "on", "SMTP_3_USER": "u", "SMTP_3_PASSWORD": "p"},
+		"requires SMTP_2_USER":         {"SMTP_2_HOST": "h2", "SMTP_2_AUTH": "on", "SMTP_AUTH": "on", "SMTP_USER": "u", "SMTP_PASSWORD": "p"},
+		"SMTP_2_*: env:":               {"SMTP_2_HOST": "h2", "SMTP_2_TLS": "maybe"},
+		"SMTP_1_HOST is not valid":     {"SMTP_1_HOST": "h1"},
+		"SMTP_02_HOST is not valid":    {"SMTP_02_HOST": "h2"},
 	} {
 		if _, ok := vars["SMTP_HOST"]; !ok {
 			vars["SMTP_HOST"] = "h"
@@ -125,5 +131,36 @@ func TestOptions(t *testing.T) {
 	}
 	if len(c.Warnings) != 1 {
 		t.Errorf("warnings = %v", c.Warnings)
+	}
+}
+
+func TestBackupServers(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "password")
+	if err := os.WriteFile(file, []byte("p10\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := parse(map[string]string{
+		"SMTP_HOST": "h1", "SMTP_PORT": "2525", "SMTP_AUTH": "on", "SMTP_USER": "u1", "SMTP_PASSWORD": "p1",
+		"SMTP_10_HOST": "h10", "SMTP_10_AUTH": "login", "SMTP_10_USER": "u10", "SMTP_10_PASSWORD_FILE": file,
+		"SMTP_2_HOST": "h2", "SMTP_2_STARTTLS": "off", "SMTP_2_TLS_CHECKCERT": "off",
+		"SMTP_2_FROM": "x@y.fr", "SMTP_4_FROM": "x@y.fr",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(c.Upstreams(), " "); got != "h1:2525 h2:465 h10:587" {
+		t.Errorf("servers = %s", got)
+	}
+	if s := c.Servers[1]; s.Auth != "off" || s.User != "" || s.Password != "" || !s.TLS {
+		t.Errorf("server 2 inherits settings: %+v", s)
+	}
+	if s := c.Servers[2]; s.Auth != "login" || s.User != "u10" || s.Password != "p10" || !s.StartTLS || !s.CheckCert {
+		t.Errorf("server 10 = %+v", s)
+	}
+	got := strings.Join(c.Warnings, "\n")
+	for _, want := range []string{"SMTP_2_FROM is ignored", "SMTP_4_FROM is ignored", "SMTP_2_TLS_CHECKCERT is off"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("warnings = %s, want %q", got, want)
+		}
 	}
 }

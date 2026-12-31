@@ -8,11 +8,12 @@ IMAGE="${1:?usage: smoke.sh IMAGE}"
 ID="smtp-relay-smoke-$$"
 RELAY="$ID-relay"
 UPSTREAM="$ID-upstream"
+BACKUP="$ID-backup"
 HARDENED=(--read-only --cap-drop ALL --security-opt no-new-privileges:true)
 failures=0
 
 cleanup() {
-  docker rm -fv "$RELAY" "$UPSTREAM" >/dev/null 2>&1
+  docker rm -fv "$RELAY" "$UPSTREAM" "$BACKUP" >/dev/null 2>&1
   docker volume rm "$ID" >/dev/null 2>&1
   docker network rm "$ID" >/dev/null 2>&1
 }
@@ -44,11 +45,13 @@ empty() { queue "$RELAY" | grep -q 'queue is empty'; }
 healthy() { [ "$(docker inspect "$RELAY" --format '{{.State.Health.Status}}')" = healthy ]; }
 exit_code() { [ "$(docker inspect "$RELAY" --format '{{.State.ExitCode}}')" = "$1" ]; }
 
-start() {
+start() { # description, docker arguments...
+  local description="$1"
+  shift
   docker rm -f "$RELAY" >/dev/null 2>&1
   docker run -d --name "$RELAY" --network "$ID" -p 127.0.0.1::2500 "${HARDENED[@]}" -v "$ID:/data" \
-    --health-interval=1s -e SMTP_HOST=upstream -e SMTP_PORT=2500 -e SMTP_TLS=off "$IMAGE" >/dev/null
-  check "$1" wait_for healthy
+    --health-interval=1s -e SMTP_HOST=upstream -e SMTP_PORT=2500 -e SMTP_TLS=off "$@" "$IMAGE" >/dev/null
+  check "$description" wait_for healthy
   [ "$failures" -eq 0 ] || exit 1 # nothing else can work
 }
 
@@ -87,6 +90,19 @@ check "mail is accepted" send second@x.example
 check "mail is delivered" wait_for queued "$UPSTREAM" second@x.example
 docker stop -t 10 "$RELAY" >/dev/null
 check "clean stop" exit_code 0
+
+echo "# failover to a backup server"
+docker run -d --name "$BACKUP" --network "$ID" --network-alias backup "${HARDENED[@]}" \
+  -e SMTP_HOST=127.0.0.1 "$IMAGE" >/dev/null
+check "backup is ready" wait_for queue "$BACKUP"
+start "relay with a backup is healthy" -e SMTP_2_HOST=backup -e SMTP_2_PORT=2500 -e SMTP_2_TLS=off
+check "mail is accepted" send third@x.example
+check "the first server is preferred" wait_for queued "$UPSTREAM" third@x.example
+docker stop -t 10 "$UPSTREAM" >/dev/null
+check "mail is accepted while the first server is down" send fourth@x.example
+check "the backup gets the mail" wait_for queued "$BACKUP" fourth@x.example
+check "queue is empty" wait_for empty
+check "the backup only got that mail" [ "$(queue "$BACKUP" | grep -c x.example)" = 1 ]
 
 echo "# invalid configuration is refused"
 check "missing SMTP_HOST" refused "SMTP_HOST is required" "$IMAGE"

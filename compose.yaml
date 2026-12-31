@@ -23,6 +23,8 @@ services:
       SMTP_PASSWORD_FILE: /run/secrets/smtp_password
       SMTP_FROM: user@example.com
       # BOUNCE_TO: admin@example.com
+      # Tried when the first server fails, with its own SMTP_2_PORT, SMTP_2_AUTH...
+      # SMTP_2_HOST: smtp.backup.example
 
 volumes:
   queue:

@@ -21,18 +21,23 @@ import (
 )
 
 type relay struct {
-	cfg   *config.Config
-	queue *queue.Queue
-	addr  string
-	stop  func() // stops the workers and waits for them
-	abort func() // also interrupts current deliveries
+	cfg     *config.Config
+	queue   *queue.Queue
+	servers *Failover
+	addr    string
+	stop    func() // stops the workers and waits for them
+	abort   func() // also interrupts current deliveries
+}
+
+func server(up *smtptest.Server) config.Server {
+	return config.Server{Host: up.Host, Port: up.Port, Auth: "off", CheckCert: true}
 }
 
 // start runs a relay in front of up. Retries are almost immediate.
 func start(t *testing.T, up *smtptest.Server, edit func(*config.Config)) *relay {
 	t.Helper()
 	cfg := &config.Config{
-		Host: up.Host, Port: up.Port, Auth: "off", CheckCert: true, Domain: "relay.lan",
+		Servers: []config.Server{server(up)}, Domain: "relay.lan",
 		AllowFromOverride: true, SetFromHeader: "auto", SetDateHeader: "auto", RemoveBccHeaders: true,
 		MaxMessageSize: 1 << 20, QueueMaxAge: time.Hour,
 		AllowedNetworks: []config.Network{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}},
@@ -55,13 +60,13 @@ func start(t *testing.T, up *smtptest.Server, edit func(*config.Config)) *relay 
 	w := NewWorker(cfg, q, log)
 	w.backoff = func(int) time.Duration { return 20 * time.Millisecond }
 	if up.Cert != nil {
-		w.upstream.tls.RootCAs = x509Pool(up)
+		w.servers.servers[0].tls.RootCAs = x509Pool(up)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	hard, abort := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { w.Run(ctx, hard); close(done) }()
-	r := &relay{cfg: cfg, queue: q, addr: l.Addr().String()}
+	r := &relay{cfg: cfg, queue: q, servers: w.servers, addr: l.Addr().String()}
 	r.stop = func() { cancel(); <-done }
 	r.abort = func() { cancel(); abort(); <-done }
 	t.Cleanup(func() { srv.Close(); r.abort(); q.Close() })
@@ -162,7 +167,8 @@ func TestTLSAndAuth(t *testing.T) {
 			t.Parallel()
 			up.Start(t, "127.0.0.1:0")
 			r := start(t, up, func(c *config.Config) {
-				c.TLS, c.StartTLS, c.Auth, c.User, c.Password = true, config.Switch(up.StartTLS), "on", "user", "secret"
+				s := &c.Servers[0]
+				s.TLS, s.StartTLS, s.Auth, s.User, s.Password = true, config.Switch(up.StartTLS), "on", "user", "secret"
 			})
 			r.send(t, "app@x.fr", "a@y.fr")
 			eventually(t, "message is delivered", func() bool { return len(up.Messages()) == 1 })
@@ -184,7 +190,8 @@ func TestConnectionProblemsAreTemporary(t *testing.T) {
 		"wrong password": {
 			&smtptest.Server{StartTLS: true, Mechanisms: []string{"PLAIN"}},
 			func(c *config.Config) {
-				c.TLS, c.StartTLS, c.Auth, c.User, c.Password = true, true, "on", "user", "wrong"
+				s := &c.Servers[0]
+				s.TLS, s.StartTLS, s.Auth, s.User, s.Password = true, true, "on", "user", "wrong"
 			},
 			"535",
 		},
@@ -194,13 +201,14 @@ func TestConnectionProblemsAreTemporary(t *testing.T) {
 		"no STARTTLS": {
 			&smtptest.Server{Mechanisms: []string{"PLAIN"}},
 			func(c *config.Config) {
-				c.TLS, c.StartTLS, c.Auth, c.User, c.Password = true, true, "on", "user", "secret"
+				s := &c.Servers[0]
+				s.TLS, s.StartTLS, s.Auth, s.User, s.Password = true, true, "on", "user", "secret"
 			},
 			"STARTTLS",
 		},
 		"wrong certificate name": {
 			&smtptest.Server{StartTLS: true},
-			func(c *config.Config) { c.TLS, c.StartTLS, c.Host = true, true, "localhost" },
+			func(c *config.Config) { s := &c.Servers[0]; s.TLS, s.StartTLS, s.Host = true, true, "localhost" },
 			"certificate",
 		},
 	} {
@@ -223,7 +231,10 @@ func TestConnectionProblemsAreTemporary(t *testing.T) {
 func TestCertificateCheckCanBeDisabled(t *testing.T) {
 	t.Parallel()
 	up := (&smtptest.Server{StartTLS: true}).Start(t, "127.0.0.1:0")
-	r := start(t, up, func(c *config.Config) { c.TLS, c.StartTLS, c.CheckCert, c.Host = true, true, false, "localhost" })
+	r := start(t, up, func(c *config.Config) {
+		s := &c.Servers[0]
+		s.TLS, s.StartTLS, s.CheckCert, s.Host = true, true, false, "localhost"
+	})
 	r.send(t, "app@x.fr", "a@y.fr")
 	eventually(t, "message is delivered", func() bool { return len(up.Messages()) == 1 })
 }

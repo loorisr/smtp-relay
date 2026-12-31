@@ -155,6 +155,20 @@ func TestTLSWithSecretFile(t *testing.T) {
 	}
 }
 
+func TestBackupServer(t *testing.T) {
+	t.Parallel()
+	var first smtptest.Server
+	first.Down.Store(true)
+	first.Start(t, "127.0.0.1:0")
+	backup := new(smtptest.Server).Start(t, "127.0.0.1:0")
+	p := newProgram(t, "SMTP_HOST=127.0.0.1", fmt.Sprintf("SMTP_PORT=%d", first.Port), "SMTP_TLS=off",
+		"SMTP_2_HOST=127.0.0.1", fmt.Sprintf("SMTP_2_PORT=%d", backup.Port), "SMTP_2_TLS=off")
+	p.start()
+	p.send("a@y.fr")
+	p.eventually("the backup server gets the message", func() bool { return len(backup.Messages()) == 1 })
+	p.eventually("the queue is empty", func() bool { return strings.Contains(p.run("queue", "list"), "queue is empty") })
+}
+
 func TestStartupErrors(t *testing.T) {
 	t.Parallel()
 	p := newProgram(t)

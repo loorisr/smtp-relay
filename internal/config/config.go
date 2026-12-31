@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/mail"
 	"net/netip"
 	"os"
@@ -39,18 +38,9 @@ type Config struct {
 	MaxMessageSize  ByteSize   `env:"MAX_MESSAGE_SIZE" envDefault:"25M"`
 	LogLevel        slog.Level `env:"LOG_LEVEL" envDefault:"info"`
 
-	// Upstream server.
-	Host         string `env:"SMTP_HOST"`
-	Port         uint16 `env:"SMTP_PORT"`
-	TLS          Switch `env:"SMTP_TLS" envDefault:"on"`
-	StartTLS     Switch `env:"SMTP_STARTTLS" envDefault:"on"`
-	CheckCert    Switch `env:"SMTP_TLS_CHECKCERT" envDefault:"on"`
-	Auth         string `env:"SMTP_AUTH" envDefault:"off"`
-	User         string `env:"SMTP_USER"`
-	UserFile     string `env:"SMTP_USER_FILE,file"`
-	Password     string `env:"SMTP_PASSWORD"`
-	PasswordFile string `env:"SMTP_PASSWORD_FILE,file"`
-	Domain       string `env:"SMTP_DOMAIN" envDefault:"localhost"`
+	// Upstream servers, in order of preference. There is at least one.
+	Servers []Server `env:"-"`
+	Domain  string   `env:"SMTP_DOMAIN" envDefault:"localhost"`
 
 	// Envelope and headers.
 	From                  string   `env:"SMTP_FROM"`
@@ -94,9 +84,11 @@ func environ() map[string]string {
 
 func parse(vars map[string]string) (*Config, error) {
 	c, err := env.ParseAsWithOptions[Config](env.Options{Environment: vars})
-	if err != nil {
+	servers, warnings, serversErr := parseServers(vars)
+	if err := errors.Join(err, serversErr); err != nil {
 		return nil, err
 	}
+	c.Servers, c.Warnings = servers, warnings
 	for _, name := range []string{"PUID", "PGID"} {
 		if vars[name] != "" {
 			c.Warnings = append(c.Warnings, name+" is ignored: set the container user instead (docker run --user, or user: in compose)")
@@ -108,54 +100,20 @@ func parse(vars map[string]string) (*Config, error) {
 	return &c, nil
 }
 
-// finish resolves derived values and reports every invalid setting at once.
+// finish reports every invalid setting at once.
 func (c *Config) finish() error {
 	var errs []error
 	fail := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 
-	secret := func(name string, value *string, file string) {
-		if file == "" {
-			return
+	for i := range c.Servers {
+		warnings, err := c.Servers[i].finish()
+		c.Warnings = append(c.Warnings, warnings...)
+		if err != nil {
+			errs = append(errs, err)
 		}
-		if *value != "" {
-			fail("%s and %s_FILE are both set: keep only one", name, name)
-		}
-		*value = strings.TrimRight(file, "\r\n")
-	}
-	secret("SMTP_USER", &c.User, c.UserFile)
-	secret("SMTP_PASSWORD", &c.Password, c.PasswordFile)
-
-	if c.Host == "" {
-		fail("SMTP_HOST is required")
 	}
 	if c.ListenPort == 0 {
 		fail("LISTEN_PORT must not be 0")
-	}
-	if c.Port == 0 {
-		c.Port = 587
-		if c.TLS && !c.StartTLS {
-			c.Port = 465
-		}
-	}
-
-	c.Auth = strings.ToLower(c.Auth)
-	switch c.Auth {
-	case "off":
-		if c.User != "" || c.Password != "" {
-			c.Warnings = append(c.Warnings, "SMTP_USER and SMTP_PASSWORD are ignored because SMTP_AUTH is off")
-		}
-	case "on", "plain", "login":
-		if c.User == "" || c.Password == "" {
-			fail("SMTP_AUTH=%s requires SMTP_USER and SMTP_PASSWORD (or their _FILE variants)", c.Auth)
-		}
-		if !c.TLS {
-			fail("SMTP_AUTH=%s requires SMTP_TLS=on: the password is never sent in clear text", c.Auth)
-		}
-	default:
-		fail("SMTP_AUTH=%s is not supported: use on, off, plain or login", c.Auth)
-	}
-	if c.TLS && !c.CheckCert {
-		c.Warnings = append(c.Warnings, "SMTP_TLS_CHECKCERT is off: the upstream server is not authenticated")
 	}
 
 	address := func(name, value string) {
@@ -206,11 +164,6 @@ func (c *Config) finish() error {
 		fail("QUEUE_WORKERS must be at least 1")
 	}
 	return errors.Join(errs...)
-}
-
-// Upstream is the host:port of the server mail is relayed to.
-func (c *Config) Upstream() string {
-	return net.JoinHostPort(c.Host, strconv.Itoa(int(c.Port)))
 }
 
 // Notify is the value of the DSN NOTIFY parameter, nil when it is not sent.

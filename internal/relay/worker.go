@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/loorisr/smtp-relay/internal/config"
@@ -20,15 +21,15 @@ const (
 
 // Worker delivers queued messages. Several workers can share a Worker value.
 type Worker struct {
-	cfg      *config.Config
-	queue    *queue.Queue
-	upstream *Upstream
-	log      *slog.Logger
-	backoff  func(attempts int) time.Duration
+	cfg     *config.Config
+	queue   *queue.Queue
+	servers *Failover
+	log     *slog.Logger
+	backoff func(attempts int) time.Duration
 }
 
 func NewWorker(cfg *config.Config, q *queue.Queue, log *slog.Logger) *Worker {
-	return &Worker{cfg: cfg, queue: q, upstream: NewUpstream(cfg), log: log, backoff: backoff}
+	return &Worker{cfg: cfg, queue: q, servers: NewFailover(cfg), log: log, backoff: backoff}
 }
 
 // backoff is 1m, 2m, 4m... up to 1h.
@@ -71,8 +72,8 @@ func (w *Worker) idle(ctx context.Context, wait time.Duration) {
 
 func (w *Worker) process(ctx context.Context, m *queue.Message) {
 	log := w.log.With("id", m.ID, "attempt", m.Attempts+1)
-	results, response := w.upstream.Send(ctx, m)
-	bounce := w.update(ctx, m, results, response, log)
+	results := w.servers.Send(ctx, m, log)
+	bounce := w.update(ctx, m, results, log)
 
 	// If the disk is full the message stays reserved until its state is saved:
 	// giving up here would send it again and again.
@@ -90,13 +91,13 @@ func (w *Worker) process(ctx context.Context, m *queue.Message) {
 
 // update applies the results of an attempt to the envelope and returns the
 // bounce to send, if any.
-func (w *Worker) update(ctx context.Context, m *queue.Message, results map[string]error, response string, log *slog.Logger) *queue.Message {
+func (w *Worker) update(ctx context.Context, m *queue.Message, results map[string]error, log *slog.Logger) *queue.Message {
 	now := time.Now()
 	interrupted := ctx.Err() != nil // shutdown: this attempt does not count
 	expired := !interrupted && !now.Before(m.Expires)
 
 	var left []queue.Recipient
-	var sent, deferred []string
+	var deferred []string
 	var failures []message.Failure
 	var reason error
 	for _, r := range m.Recipients {
@@ -106,7 +107,6 @@ func (w *Worker) update(ctx context.Context, m *queue.Message, results map[strin
 		}
 		err := results[r.Addr]
 		if err == nil {
-			sent = append(sent, r.Addr)
 			continue
 		}
 		r.Error = err.Error()
@@ -126,9 +126,6 @@ func (w *Worker) update(ctx context.Context, m *queue.Message, results map[strin
 	}
 	m.Recipients = left
 
-	if len(sent) > 0 {
-		log.Info("message sent", "to", sent, "response", response, "delay", now.Sub(m.Created).Round(time.Millisecond))
-	}
 	for _, f := range failures {
 		log.Error("delivery failed", "from", m.From, "to", f.Addr, "error", f.Error)
 	}
@@ -159,7 +156,7 @@ func (w *Worker) bounce(m *queue.Message, failures []message.Failure, now time.T
 		From:     w.cfg.From,
 		To:       w.cfg.BounceTo,
 		Domain:   w.cfg.Domain,
-		Upstream: w.cfg.Upstream(),
+		Upstream: strings.Join(w.cfg.Upstreams(), ", "),
 		Sender:   m.From,
 		Arrival:  m.Created,
 		Failures: failures,

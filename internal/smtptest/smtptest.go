@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/emersion/go-sasl"
@@ -33,6 +34,10 @@ type Server struct {
 	OnMail func(from string) error
 	OnRcpt func(to string) error
 	OnData func() error
+
+	// Down simulates an outage: connections are closed at once. The port stays
+	// reserved, so that no other server can get it in the meantime.
+	Down atomic.Bool
 
 	StartTLS    bool
 	ImplicitTLS bool
@@ -57,6 +62,8 @@ func (s *Server) Start(t testing.TB, addr string) *Server {
 	host, port, _ := net.SplitHostPort(l.Addr().String())
 	n, _ := strconv.Atoi(port)
 	s.Host, s.Port = host, uint16(n)
+
+	l = &outage{l, &s.Down}
 
 	srv := smtp.NewServer(smtp.BackendFunc(func(c *smtp.Conn) (smtp.Session, error) {
 		s.mu.Lock()
@@ -83,6 +90,21 @@ func (s *Server) Start(t testing.TB, addr string) *Server {
 	go srv.Serve(l)
 	t.Cleanup(func() { srv.Close() })
 	return s
+}
+
+type outage struct {
+	net.Listener
+	down *atomic.Bool
+}
+
+func (o *outage) Accept() (net.Conn, error) {
+	for {
+		conn, err := o.Listener.Accept()
+		if err != nil || !o.down.Load() {
+			return conn, err
+		}
+		conn.Close()
+	}
 }
 
 func (s *Server) Messages() []Message {

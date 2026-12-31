@@ -23,7 +23,7 @@ type Bounce struct {
 	From     string
 	To       string
 	Domain   string
-	Upstream string
+	Upstream string // address of the server, or list of addresses
 	Sender   string
 	Arrival  time.Time
 	Failures []Failure
@@ -42,7 +42,7 @@ func (b Bounce) Bytes(now time.Time) ([]byte, error) {
 	h.Set("Date", now.Format(dateLayout))
 
 	var text, status strings.Builder
-	fmt.Fprintf(&text, "A message could not be delivered through %s.\r\n\r\nSender: <%s>\r\nReceived by the relay: %s\r\n\r\n",
+	fmt.Fprintf(&text, "A message could not be delivered.\r\n\r\nUpstream: %s\r\nSender: <%s>\r\nReceived by the relay: %s\r\n\r\n",
 		b.Upstream, b.Sender, b.Arrival.Format(dateLayout))
 	fmt.Fprintf(&status, "Reporting-MTA: dns; %s\r\nArrival-Date: %s\r\n", b.Domain, b.Arrival.Format(dateLayout))
 	for _, f := range b.Failures {

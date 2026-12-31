@@ -1,6 +1,6 @@
 # smtp-relay
 
-Lightweight SMTP relay **with a queue**, written in Go. It accepts mail from your applications on port 2500, stores it on disk, and forwards it to an upstream SMTP server (Gmail, OVH, Mailjet...). If that server is unavailable, mail waits in the queue and is retried automatically.
+Lightweight SMTP relay **with a queue**, written in Go. It accepts mail from your applications on port 2500, stores it on disk, and forwards it to an upstream SMTP server (Gmail, OVH, Mailjet...). If that server is unavailable, mail goes through a [backup server](#backup-servers) if you have one, or waits in the queue and is retried automatically.
 
 - **Small:** a single static binary in a `scratch` image, about 4 MB to download and 13 MB on disk, for `linux/amd64` and `linux/arm64`.
 - **Safe:** mail is on disk before the application gets its `250` reply, so a crash does not lose it.
@@ -48,6 +48,8 @@ services:
       SMTP_PASSWORD_FILE: /run/secrets/smtp_password
       SMTP_FROM: user@example.com
       # BOUNCE_TO: admin@example.com
+      # Tried when the first server fails, with its own SMTP_2_PORT, SMTP_2_AUTH...
+      # SMTP_2_HOST: smtp.backup.example
 
 volumes:
   queue:
@@ -84,6 +86,40 @@ An empty variable counts as not set. `on` / `off` settings also accept `true` / 
 `SMTP_USER_FILE` and `SMTP_PASSWORD_FILE` read the value from a file, such as a Docker secret. A variable and its `_FILE` counterpart cannot both be set.
 
 If the upstream certificate comes from a private authority, mount the certificate of that authority and set `SSL_CERT_FILE` to its path.
+
+### Backup servers
+
+To add servers to try when the first one fails, use the same variables with a number, starting at 2: `SMTP_2_HOST`, `SMTP_2_PORT`, `SMTP_2_USER`, `SMTP_2_PASSWORD_FILE`, then `SMTP_3_HOST`... There is no limit.
+
+```yaml
+SMTP_HOST: smtp.example.com
+SMTP_AUTH: "on"
+SMTP_USER: user@example.com
+SMTP_PASSWORD_FILE: /run/secrets/smtp_password
+
+SMTP_2_HOST: smtp.backup.example
+SMTP_2_AUTH: "on"
+SMTP_2_USER: other-user
+SMTP_2_PASSWORD_FILE: /run/secrets/smtp_2_password
+```
+
+Declare the second password under `secrets:` like the first one, in the service and at the end of the file.
+
+All the variables of the [table above](#upstream-server) can be numbered, except `SMTP_DOMAIN`, which is common to all servers. Each server has its own settings: those not set take their default value, not the value of the first server.
+
+Each delivery tries the servers in order, until one accepts the mail:
+
+| Response of a server | What happens |
+| --- | --- |
+| Unreachable, not ready within a minute, TLS error, login refused | The next server is tried at once. For 5 minutes, this server is only tried after the others |
+| `4xx` error, connection lost | The next server is tried at once, only for the recipients concerned |
+| `5xx` error from the first server | Failed: the mail itself is refused, so it is not offered to the backup servers |
+| `5xx` error from a backup server | The next server is tried. The mail stays in the queue until the first server gives its answer |
+| No server accepted the mail | Retried later, see [Queue](#queue) |
+
+- **Every server must accept your sender addresses.** Also add the backup servers to the SPF and DKIM records of your domain, otherwise their mail may end up in spam.
+- If a connection is lost just after the mail was sent, the first server may have accepted it without the relay knowing: that mail can then arrive twice.
+- The logs show which server took each mail (`upstream=`).
 
 ### Sender and headers
 
@@ -129,8 +165,8 @@ A `250` reply means that the mail is in the queue, not that it has been delivere
 
 | Situation | Result |
 | --- | --- |
-| Upstream server unreachable, `4xx` error, login refused | Retried after 1 minute, then 2, 4... up to every hour |
-| `5xx` error | Failed, only for the recipients concerned |
+| Upstream server unreachable, `4xx` error, login refused (on every server, if there are [backup servers](#backup-servers)) | Retried after 1 minute, then 2, 4... up to every hour |
+| `5xx` error from the server (from the first one, if there are backup servers) | Failed, only for the recipients concerned |
 | Still not delivered after `QUEUE_MAX_AGE` | Failed |
 
 Failed mail is kept for 7 days. To inspect the queue, retry or delete mail:
@@ -144,7 +180,7 @@ docker exec smtp-relay /smtp-relay queue delete ID
 - Keep `/data` on a volume, otherwise queued mail is lost when the container is recreated. With a host directory, first run `chown 1000:1000` on it.
 - If the relay is killed right after a delivery, before it could record the result, that mail is sent twice.
 - The queue is a single file, `/data/queue.db`. It does not shrink, but free space in it is reused.
-- The healthcheck only verifies that the relay runs: the container stays `healthy` while the upstream server is down.
+- The healthcheck only verifies that the relay runs: the container stays `healthy` while the upstream servers are down.
 
 ## Security
 
