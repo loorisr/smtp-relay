@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -191,11 +192,25 @@ func permanent(err error) bool {
 		return false
 	}
 	se, ok := errors.AsType[*smtp.SMTPError](err)
-	if !ok || se.Code/100 != 5 {
+	if !ok || se.Code/100 != 5 || sendingLimit(se) {
 		return false
 	}
 	// Authentication required, failed or too weak: a configuration problem.
 	return !slices.Contains([]int{530, 534, 535, 538}, se.Code)
+}
+
+// sendingLimit reports whether the server refused the message only because the
+// account has sent too much, which Gmail does with a permanent code:
+// https://knowledge.workspace.google.com/admin/support/troubleshooting/gmail-smtp-errors-and-codes
+func sendingLimit(err *smtp.SMTPError) bool {
+	switch err.EnhancedCode {
+	case smtp.EnhancedCode{5, 4, 5}:
+		return true
+	case smtp.EnhancedCode{5, 7, 1}: // also used for spam: only the text tells
+		text := strings.ToLower(strings.Join(strings.Fields(err.Message), " "))
+		return strings.Contains(text, "sending limit exceeded") || strings.Contains(text, "email has been rate limited")
+	}
+	return false
 }
 
 // status is the RFC 3463 code reported in bounces.

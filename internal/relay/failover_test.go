@@ -187,3 +187,53 @@ func TestShutdownDoesNotFailOver(t *testing.T) {
 		t.Errorf("backup sessions = %d, queue = %+v", second.Sessions(), l)
 	}
 }
+
+// An account that reached its sending limit says nothing about the message.
+func TestSendingLimitIsTemporary(t *testing.T) {
+	t.Parallel()
+	limit := func() error { return smtpErr(550, 5, 4, 5, "Daily user sending limit exceeded.") }
+
+	t.Run("backup server", func(t *testing.T) {
+		t.Parallel()
+		first := (&smtptest.Server{OnData: limit}).Start(t, "127.0.0.1:0")
+		second := new(smtptest.Server).Start(t, "127.0.0.1:0")
+		r := start(t, first, backups(second))
+		r.send(t, "app@x.fr", "a@y.fr")
+		eventually(t, "message is delivered", func() bool { return len(second.Messages()) == 1 && len(r.list(t)) == 0 })
+	})
+	t.Run("single server", func(t *testing.T) {
+		t.Parallel()
+		var tries atomic.Int32
+		up := (&smtptest.Server{OnData: func() error {
+			if tries.Add(1) < 3 {
+				return limit()
+			}
+			return nil
+		}}).Start(t, "127.0.0.1:0")
+		r := start(t, up, nil)
+		r.send(t, "app@x.fr", "a@y.fr")
+		eventually(t, "message is delivered", func() bool { return len(up.Messages()) == 1 && len(r.list(t)) == 0 })
+	})
+}
+
+func TestPermanent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{smtpErr(550, 5, 4, 5, "Daily SMTP relay limit exceeded for user."), false},
+		{smtpErr(550, 5, 7, 1, "Daily SMTP relay sending\nlimit exceeded for this customer."), false},
+		{smtpErr(550, 5, 7, 1, "This email has been rate limited."), false},
+		{smtpErr(550, 5, 7, 1, "This message is likely unsolicited email."), true},
+		{smtpErr(550, 5, 2, 1, "The user you are trying to contact is receiving email at a rate that prevents delivery."), true},
+		{smtpErr(552, 5, 2, 2, "The recipient's inbox is out of storage space and inactive."), true},
+		{smtpErr(550, 5, 1, 1, "no such user"), true},
+		{smtpErr(535, 5, 7, 8, "bad credentials"), false},
+		{smtpErr(451, 4, 3, 0, "busy"), false},
+	} {
+		if got := permanent(tc.err); got != tc.want {
+			t.Errorf("permanent(%v) = %v, want %v", tc.err, got, tc.want)
+		}
+	}
+}

@@ -112,13 +112,14 @@ Each delivery tries the servers in order, until one accepts the mail:
 | Response of a server | What happens |
 | --- | --- |
 | Unreachable, not ready within a minute, TLS error, login refused | The next server is tried at once. For 5 minutes, this server is only tried after the others |
-| `4xx` error, connection lost | The next server is tried at once, only for the recipients concerned |
+| `4xx` error, sending limit reached, connection lost | The next server is tried at once, only for the recipients concerned |
 | `5xx` error from the first server | Failed: the mail itself is refused, so it is not offered to the backup servers |
 | `5xx` error from a backup server | The next server is tried. The mail stays in the queue until the first server gives its answer |
 | No server accepted the mail | Retried later, see [Queue](#queue) |
 
 - **Every server must accept your sender addresses.** Also add the backup servers to the SPF and DKIM records of your domain, otherwise their mail may end up in spam.
 - If a connection is lost just after the mail was sent, the first server may have accepted it without the relay knowing: that mail can then arrive twice.
+- Some providers report a reached sending limit with a `5xx` code. The relay recognizes those of Gmail and Google Workspace (`5.4.5`, and `5.7.1` depending on the text), and any `5.4.5` from another provider. Other `5xx` errors count as a refusal of the mail.
 - The logs show which server took each mail (`upstream=`).
 
 ### Sender and headers
@@ -165,7 +166,7 @@ A `250` reply means that the mail is in the queue, not that it has been delivere
 
 | Situation | Result |
 | --- | --- |
-| Upstream server unreachable, `4xx` error, login refused (on every server, if there are [backup servers](#backup-servers)) | Retried after 1 minute, then 2, 4... up to every hour |
+| Upstream server unreachable, `4xx` error, login refused, sending limit reached (on every server, if there are [backup servers](#backup-servers)) | Retried after 1 minute, then 2, 4... up to every hour |
 | `5xx` error from the server (from the first one, if there are backup servers) | Failed, only for the recipients concerned |
 | Still not delivered after `QUEUE_MAX_AGE` | Failed |
 
